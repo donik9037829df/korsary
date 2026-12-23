@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Корсары во дворе 3D</title>
-<meta name="claude:search" content="Мультяшная 3D-игра про петарды: герой ходит по вечернему зимнему городу и бросает корсары в снеговиков, банки и подарки. Вид от третьего лица, снегопад, управление клавиатурой или пальцем.">
 <style>
 :root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
 html,body{margin:0;height:100%;overflow:hidden;background:#27365e;font-family:system-ui,sans-serif;color:#fff}
@@ -34,21 +33,14 @@ button{position:fixed;right:22px;bottom:calc(env(safe-area-inset-bottom,0px) + 3
 <div id="end"><div id="res"></div><button onclick="again()">Играть ещё</button></div>
 <div id="bar"><button id="more" onclick="this.textContent=this.parentNode.classList.toggle('open')?'Скрыть':'Ещё'">Ещё</button><button id="pause">Меню</button><button id="add">+ Снеговик</button><button id="many">Пачка ×10</button><button id="slow">Замедлить</button><button id="fw">Салют</button><button id="clr">Сбросить</button></div>
 <button id="use"></button>
-<div id="menu"><h1>Симулятор петард</h1><p>Левый палец: ходить (дальше от центра — бег). Правый: осматриваться.<br>Синяя кнопка: выбрать петарду. Рядом со снеговиком её можно вставить в него и поджечь.<br>Компьютер: WASD, мышь, пробел, Q, E.</p><button id="play">Играть</button><button id="snd">Звук: вкл</button><button id="gfx">Графика: высокая</button></div>
+<div id="menu"><h1>Симулятор петард</h1><p>Левый палец: ходить. Правый: осматриваться.<br>Синяя кнопка: выбрать петарду. Компьютер: WASD, мышь, пробел, Q, E.</p><button id="play">Играть</button><button id="snd">Звук: вкл</button><button id="gfx">Графика: высокая</button></div>
 <div id="ouch">Вы потеряли руку<br><small>Игра начинается заново…</small></div>
 <div id="aim"></div>
 <div id="hud">Загрузка…</div>
 <button id="b">Поджечь</button>
-<script>onerror=m=>{document.getElementById('hud').textContent='Ошибка: '+m}</script>
-<script>
-function fail(t){const h=document.getElementById('hud');h.style.whiteSpace='pre-wrap';h.textContent='Не загрузилось: '+t}
-onerror=m=>fail(m);
-</script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
-<script>window.THREE||document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script>')</script>
 <script src="https://cdn.jsdelivr.net/npm/cannon@0.6.2/build/cannon.min.js"></script>
-<script>window.CANNON||document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"><\/script>')</script>
-<script>if(!window.THREE||!window.CANNON)fail('сеть не отдаёт библиотеки игры. Попробуй другую сеть (Wi-Fi или мобильную) и обнови страницу.')</script>
+<script src="/socket.io/socket.io.js"></script>
 <script>
 const T=THREE,hud=document.getElementById('hud');
 let SEED = 12345;
@@ -136,6 +128,24 @@ function human(){
  S.add(g);return{g,legs,arms};
 }
 const p=human();p.g.position.set(18,0,18);
+// === МОДЕЛЬКИ ДРУГИХ ИГРОКОВ ===
+const otherPlayers = {};
+function addOtherPlayer(id, x, z, rotY) {
+  if (otherPlayers[id]) return;
+  const h = human();
+  h.g.position.set(x || 18, 0, z || 18);
+  h.g.rotation.y = rotY || 0;
+  h.g.traverse(o => { if (o.material && o.material.color && o.material.color.getHex() === 0x2455c3) o.material = M('#1f8a5b'); });
+  otherPlayers[id] = {
+    g: h.g, legs: h.legs, arms: h.arms,
+    targetX: x || 18, targetZ: z || 18, targetRotY: rotY || 0,
+    walk: 0
+  };
+}
+function removeOtherPlayer(id) {
+  const op = otherPlayers[id];
+  if (op) { S.remove(op.g); delete otherPlayers[id]; }
+}
 let targets=[],debris=[],bombs=[],fx=[],score=0,cool=0,joy=null,keys={},time=0,swing=0,ac;
 const snowM=PM({color:'#f4f8ff',roughness:.85,bumpMap:tex(3,3,grain),bumpScale:.04});
 const snowG=lumpy(new T.SphereGeometry(1,40,28),v=>v.multiplyScalar(1+.025*Math.sin(v.x*9)*Math.sin(v.y*11+v.z*7)));
@@ -337,12 +347,77 @@ $('add').onclick=()=>{const a=cam.getWorldDirection(new T.Vector3()).setY(0).nor
 $('slow').onclick=()=>{slowmo=!slowmo;$('slow').textContent=slowmo?'Обычная скорость':'Замедлить'};
 $('many').onclick=()=>{for(let i=0;i<10;i++)setTimeout(()=>{cool=0;throwIt(true)},i*120)};
 $('clr').onclick=()=>{targets.forEach(g=>S.remove(g));targets=[];for(let i=0;i<40;i++)spawn();bodies.forEach(drop);bodies=[];marks.forEach(m=>S.remove(m));marks=[];build();unstick();spawn(new T.Vector3(18,0,14),0)};
+
+// === СЕТЬ ===
+const socket = io();
+let myRoom = null;
+let myId = null;
+
+const entryDiv = document.createElement('div');
+entryDiv.id = 'entryScreen';
+entryDiv.style.cssText = `position:fixed;inset:0;z-index:100;background:#111a33ee;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-family:system-ui,sans-serif;padding:20px;text-align:center;`;
+entryDiv.innerHTML = `
+  <h1 style="margin:0;font-size:28px">Корсары во дворе</h1>
+  <p style="margin:0;opacity:0.8;max-width:500px">Создай комнату и дай другу код — или введи его код, чтобы играть вместе.</p>
+  <button id="btnCreate" style="font-size:18px;padding:14px 28px;border-radius:12px;border:2px solid #fff;background:#e2362f;color:#fff;cursor:pointer">Создать комнату</button>
+  <div style="display:flex;gap:8px;align-items:center">
+    <input id="inpCode" placeholder="Код" maxlength="6" style="font-size:20px;padding:10px 14px;width:130px;border-radius:10px;border:2px solid #fff;background:#27365e;color:#fff;text-align:center;text-transform:uppercase">
+    <button id="btnJoin" style="font-size:18px;padding:12px 20px;border-radius:12px;border:2px solid #fff;background:#2455c3;color:#fff;cursor:pointer">Войти</button>
+  </div>
+  <div id="entryErr" style="color:#f66;min-height:24px;font-size:14px"></div>
+  <div id="entryCode" style="font-size:22px;font-weight:700;display:none"></div>
+`;
+document.body.appendChild(entryDiv);
+
+document.getElementById('btnCreate').onclick = () => {
+  document.getElementById('entryErr').textContent = 'Создаём комнату...';
+  socket.emit('createRoom');
+};
+document.getElementById('btnJoin').onclick = () => {
+  const code = document.getElementById('inpCode').value.trim().toUpperCase();
+  if (!code) { document.getElementById('entryErr').textContent = 'Введи код комнаты'; return; }
+  document.getElementById('entryErr').textContent = 'Подключаемся...';
+  socket.emit('joinRoom', { code });
+};
+
+function showStartBtn(text) {
+  document.getElementById('entryCode').style.display = 'block';
+  document.getElementById('entryCode').textContent = text;
+  document.getElementById('btnCreate').style.display = 'none';
+  document.getElementById('inpCode').style.display = 'none';
+  document.getElementById('btnJoin').style.display = 'none';
+  document.getElementById('entryErr').textContent = '';
+  const startBtn = document.createElement('button');
+  startBtn.id = 'btnStart';
+  startBtn.textContent = 'Начать';
+  startBtn.style.cssText = 'font-size:18px;padding:14px 28px;border-radius:12px;border:2px solid #fff;background:#1f8a5b;color:#fff;cursor:pointer;margin-top:10px';
+  startBtn.onclick = () => { entryDiv.style.display = 'none'; };
+  entryDiv.appendChild(startBtn);
+}
+
+socket.on('roomCreated', ({ code, seed, players }) => {
+  myRoom = code; myId = socket.id; setSeed(seed);
+  showStartBtn('Код комнаты: ' + code);
+  for (const id in players) if (id !== socket.id) addOtherPlayer(id, players[id].x, players[id].z, players[id].rotY);
+});
+socket.on('roomJoined', ({ code, seed, players }) => {
+  myRoom = code; myId = socket.id; setSeed(seed);
+  showStartBtn('Комната: ' + code);
+  for (const id in players) if (id !== socket.id) addOtherPlayer(id, players[id].x, players[id].z, players[id].rotY);
+});
+socket.on('playerJoined', ({ id, player }) => addOtherPlayer(id, player.x, player.z, player.rotY));
+socket.on('playerMoved', ({ id, x, z, rotY }) => {
+  const op = otherPlayers[id];
+  if (op) { op.targetX = x; op.targetZ = z; op.targetRotY = rotY; }
+});
+socket.on('playerLeft', id => removeOtherPlayer(id));
+socket.on('errorMsg', msg => document.getElementById('entryErr').textContent = msg);
+
 function loop(now){
  if(paused){last=now;ren.render(S,cam);requestAnimationFrame(loop);return}
  if(innerHeight>innerWidth){last=now;requestAnimationFrame(loop);return}
  const d=Math.min((now-last)/1000,.05)*(slowmo?.25:1);last=now;cool-=d;swing=Math.max(0,swing-d);
- if(false){if(left<=0){best=Math.max(best,score);try{localStorage.korsarBest=best}catch(e){}$('res').innerHTML='Время вышло!<br>Очки: '+score+'<br>Рекорд: '+best;$('end').style.display='grid'}}
-  if(stuck&&!targets.includes(stuck.g))unstick();
+ if(stuck&&!targets.includes(stuck.g))unstick();
  near=null;let nd=4.5;for(const g of targets){const l=Math.hypot(g.position.x-p.g.position.x,g.position.z-p.g.position.z);if(g.userData.snow&&l<nd){nd=l;near=g}}
  if(stuck&&stuck.lit){stuck.t-=d;stuck.spark.visible=true;stuck.spark.scale.setScalar(.06+R()*.12);
   if(stuck.t<=0){const at=stuck.g.position.clone().setY(1.1),K=stuck.K;unstick();boom(at,K)}}
@@ -360,6 +435,7 @@ msgT-=d;ambience(d);copsTick(d,p.g.position);
  if(joy&&Math.hypot(joy.dx,joy.dy)>8){mx=joy.dx;mz=joy.dy}
  const m=Math.hypot(mx,mz),P=p.g.position;
  if(m){const f=Math.cos(yaw),g=Math.sin(yaw);[mx,mz]=[(mx*f+mz*g)/m,(mz*f-mx*g)/m];p.g.rotation.y=Math.atan2(mx,mz);const v=keys.ShiftLeft||joy&&Math.hypot(joy.dx,joy.dy)>75?11:6.5;const nx=P.x+mx*v*d,nz=P.z+mz*v*d;if(!solid(nx,P.z))P.x=nx;if(!solid(P.x,nz))P.z=nz;time+=d*10;if(Math.floor(time/Math.PI)!=steps){steps=Math.floor(time/Math.PI);step(P,mx,mz)}}
+ if(myRoom){socket.emit('move',{code:myRoom,x:P.x,z:P.z,rotY:p.g.rotation.y,kind:kind});}
  const w=m?Math.sin(time)*.7:0;p.legs[0].rotation.x=w;p.legs[1].rotation.x=-w;p.arms[0].rotation.x=-w;p.arms[1].rotation.x=swing?-2.6:w;
  bombs=bombs.filter(b=>{
   const q=b.g.position;b.t-=d;if(!b.K.fly)b.vy-=15*d;
@@ -377,105 +453,17 @@ msgT-=d;ambience(d);copsTick(d,p.g.position);
  cam.position.set(P.x,2.3+(m?Math.abs(Math.sin(time))*.08:0),P.z);shake*=.88;cam.rotation.set(pitch+(R()-.5)*shake,yaw+(R()-.5)*shake,0);hand.rotation.x=-Math.sin(swing/.3*Math.PI)*1.3;
  sun.position.set(P.x+12,25,P.z+8);sun.target.position.copy(P);
  hud.style.whiteSpace='pre';hud.textContent=cops?(cops.drive?'Едет полиция! Прячься за дом':cops.seen>0?'Тебя видят! Беги за угол':'Прячься! Уедут через '+Math.ceil(cops.t)):'Взрывов: '+blasts+(msgT>0?'  '+msg:'');
+ // === ДРУГИЕ ИГРОКИ ===
+ for(const id in otherPlayers){
+  const op=otherPlayers[id];
+  const dx=op.targetX-op.g.position.x,dz=op.targetZ-op.g.position.z,dist=Math.hypot(dx,dz);
+  if(dist>.01){op.g.position.x+=dx*.2;op.g.position.z+=dz*.2;op.walk+=dist*5;const ww=Math.sin(op.walk)*.5;op.legs[0].rotation.x=ww;op.legs[1].rotation.x=-ww;op.arms[0].rotation.x=-ww;op.arms[1].rotation.x=ww;}
+  else{op.legs[0].rotation.x=0;op.legs[1].rotation.x=0;op.arms[0].rotation.x=0;op.arms[1].rotation.x=0;}
+  op.g.rotation.y+=(op.targetRotY-op.g.rotation.y)*.2;
+ }
  ren.render(S,cam);requestAnimationFrame(loop);
 }
 cam.position.set(18,10,30);requestAnimationFrame(loop);
 </script>
-<script src="/socket.io/socket.io.js"></script>
-<script>
-const socket = io();
-let myRoom = null;
-let myId = null;
-
-// === ЭКРАН ВХОДА ===
-const entryDiv = document.createElement('div');
-entryDiv.id = 'entryScreen';
-entryDiv.style.cssText = `
-  position: fixed; inset: 0; z-index: 100;
-  background: #111a33ee; color: #fff;
-  display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  gap: 14px; font-family: system-ui, sans-serif;
-  padding: 20px; text-align: center;
-`;
-entryDiv.innerHTML = `
-  <h1 style="margin:0;font-size:28px">Корсары во дворе</h1>
-  <p style="margin:0;opacity:0.8;max-width:500px">
-    Создай комнату и дай другу код — или введи его код, чтобы играть вместе.
-  </p>
-  <button id="btnCreate" style="font-size:18px;padding:14px 28px;border-radius:12px;border:2px solid #fff;background:#e2362f;color:#fff;cursor:pointer">
-    Создать комнату
-  </button>
-  <div style="display:flex;gap:8px;align-items:center">
-    <input id="inpCode" placeholder="Код" maxlength="6"
-      style="font-size:20px;padding:10px 14px;width:130px;border-radius:10px;border:2px solid #fff;background:#27365e;color:#fff;text-align:center;text-transform:uppercase">
-    <button id="btnJoin" style="font-size:18px;padding:12px 20px;border-radius:12px;border:2px solid #fff;background:#2455c3;color:#fff;cursor:pointer">
-      Войти
-    </button>
-  </div>
-  <div id="entryErr" style="color:#f66;min-height:24px;font-size:14px"></div>
-  <div id="entryCode" style="font-size:22px;font-weight:700;display:none"></div>
-`;
-document.body.appendChild(entryDiv);
-
-document.getElementById('btnCreate').onclick = () => {
-  document.getElementById('entryErr').textContent = 'Создаём комнату...';
-  socket.emit('createRoom');
-};
-
-document.getElementById('btnJoin').onclick = () => {
-  const code = document.getElementById('inpCode').value.trim().toUpperCase();
-  if (!code) {
-    document.getElementById('entryErr').textContent = 'Введи код комнаты';
-    return;
-  }
-  document.getElementById('entryErr').textContent = 'Подключаемся...';
-  socket.emit('joinRoom', { code });
-};
-
-socket.on('roomCreated', ({ code, seed }) => {
-  myRoom = code;
-  myId = socket.id;
-  setSeed(seed);
-  document.getElementById('entryCode').style.display = 'block';
-  document.getElementById('entryCode').textContent = 'Код комнаты: ' + code;
-  document.getElementById('btnCreate').style.display = 'none';
-  document.getElementById('inpCode').style.display = 'none';
-  document.getElementById('btnJoin').style.display = 'none';
-  document.getElementById('entryErr').textContent = 'Ждём друга... Нажми «Начать», чтобы играть одному';
-  // показать кнопку "Начать"
-  const startBtn = document.createElement('button');
-  startBtn.id = 'btnStart';
-  startBtn.textContent = 'Начать';
-  startBtn.style.cssText = 'font-size:18px;padding:14px 28px;border-radius:12px;border:2px solid #fff;background:#1f8a5b;color:#fff;cursor:pointer;margin-top:10px';
-  startBtn.onclick = () => {
-    entryDiv.style.display = 'none';
-    window.__started = true;
-  };
-  entryDiv.appendChild(startBtn);
-});
-
-socket.on('roomJoined', ({ code, seed }) => {
-  myRoom = code;
-  myId = socket.id;
-  setSeed(seed);
-  document.getElementById('entryCode').style.display = 'block';
-  document.getElementById('entryCode').textContent = 'Комната: ' + code;
-  document.getElementById('btnCreate').style.display = 'none';
-  document.getElementById('inpCode').style.display = 'none';
-  document.getElementById('btnJoin').style.display = 'none';
-  document.getElementById('entryErr').textContent = 'Подключено! Нажми «Начать»';
-  const startBtn = document.createElement('button');
-  startBtn.id = 'btnStart';
-  startBtn.textContent = 'Начать';
-  startBtn.style.cssText = 'font-size:18px;padding:14px 28px;border-radius:12px;border:2px solid #fff;background:#1f8a5b;color:#fff;cursor:pointer;margin-top:10px';
-  startBtn.onclick = () => {
-    entryDiv.style.display = 'none';
-    window.__started = true;
-  };
-  entryDiv.appendChild(startBtn);
-});socket.on('errorMsg', (msg) => {
-  document.getElementById('entryErr').textContent = msg;
-});
-</script></body>
+</body>
 </html>
