@@ -1,0 +1,71 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Korsary test</title>
+<style>
+  body{margin:0;background:#27365e;color:#fff;font:16px Arial;overflow:hidden}
+  canvas{display:block}
+  #ui{position:absolute;top:10px;left:10px;background:#000a;padding:12px;border-radius:8px}
+  input,button{font:16px Arial;padding:6px 10px;margin:2px}
+  #roomInfo{position:absolute;top:10px;right:10px;background:#000a;padding:12px;border-radius:8px;font-size:20px}
+  #err{color:#f66;margin-top:6px}
+</style></head>
+<body>
+<canvas id="c" width="800" height="600"></canvas>
+<div id="ui">
+  <button id="create">Создать комнату</button>
+  <input id="code" placeholder="Код" maxlength="6" style="width:100px">
+  <button id="join">Войти</button>
+  <div id="err"></div>
+</div>
+<div id="roomInfo"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const ctx = document.getElementById('c').getContext('2d');
+const socket = io();
+let myId = null, myRoom = null;
+const players = {}, keys = {};
+
+addEventListener('keydown', e => keys[e.key] = true);
+addEventListener('keyup', e => keys[e.key] = false);
+
+document.getElementById('create').onclick = () => socket.emit('createRoom');
+document.getElementById('join').onclick = () => {
+  socket.emit('joinRoom', { code: document.getElementById('code').value });
+};
+
+function enter(code, p) {
+  myId = socket.id; myRoom = code;
+  Object.assign(players, p);
+  document.getElementById('roomInfo').textContent = 'Комната: ' + code;
+  document.getElementById('ui').style.display = 'none';
+}
+
+socket.on('roomCreated', ({code, players: p}) => enter(code, p));
+socket.on('roomJoined',  ({code, players: p}) => enter(code, p));
+socket.on('playerJoined', ({id, player}) => players[id] = player);
+socket.on('playerMoved',  ({id, x, z}) => { if(players[id]){players[id].x = x; players[id].z = z;} });
+socket.on('playerLeft', id => delete players[id]);
+socket.on('errorMsg', msg => document.getElementById('err').textContent = msg);
+
+function loop() {
+  if (myId && players[myId] && myRoom) {
+    const me = players[myId];
+    const speed = 0.15;
+    let moved = false;
+    if (keys['ArrowLeft'])  { me.x -= speed; moved = true; }
+    if (keys['ArrowRight']) { me.x += speed; moved = true; }
+    if (keys['ArrowUp'])    { me.z -= speed; moved = true; }
+    if (keys['ArrowDown'])  { me.z += speed; moved = true; }
+    if (moved) socket.emit('move', {code: myRoom, x: me.x, z: me.z, rotY: 0, kind: 0});
+  }
+  ctx.fillStyle = '#27365e'; ctx.fillRect(0, 0, 800, 600);
+  for (const id in players) {
+    const p = players[id];
+    const sx = 400 + p.x * 8, sy = 300 + p.z * 8;
+    ctx.fillStyle = id === myId ? '#e2362f' : '#2455c3';
+    ctx.beginPath(); ctx.arc(sx, sy, 16, 0, 7); ctx.fill();
+    if (id === myId) { ctx.fillStyle = '#fff'; ctx.font = '14px Arial'; ctx.fillText('ВЫ', sx - 10, sy - 24); }
+  }
+  requestAnimationFrame(loop);
+}
+loop();
+</script></body></html>
