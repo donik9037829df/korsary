@@ -17,25 +17,20 @@ function makeCode() {
 }
 
 io.on('connection', (socket) => {
-  console.log('Подключился:', socket.id);
-
   socket.on('createRoom', () => {
     const code = makeCode();
     rooms[code] = {
-      players: {
-        [socket.id]: { x: 18, y: 0, z: 18, rotY: 0, kind: 0 }
-      },
-      score: 0,
-      seed: Math.floor(Math.random() * 1e9)
+      players: { [socket.id]: { x: 18, y: 0, z: 18, rotY: 0 } },
+      seed: Math.floor(Math.random() * 1e9),
+      destroyed: []  // индексы удалённых мишеней
     };
     socket.join(code);
     socket.emit('roomCreated', {
       code,
       players: rooms[code].players,
-      score: 0,
-      seed: rooms[code].seed
+      seed: rooms[code].seed,
+      destroyed: rooms[code].destroyed
     });
-    console.log('Комната создана:', code, 'seed:', rooms[code].seed);
   });
 
   socket.on('joinRoom', ({ code }) => {
@@ -43,33 +38,54 @@ io.on('connection', (socket) => {
     const room = rooms[code];
     if (!room) { socket.emit('errorMsg', 'Комната не найдена'); return; }
     if (Object.keys(room.players).length >= 4) { socket.emit('errorMsg', 'Комната полна'); return; }
-
-    room.players[socket.id] = { x: 16, y: 0, z: 18, rotY: 0, kind: 0 };
+    room.players[socket.id] = { x: 16, y: 0, z: 18, rotY: 0 };
     socket.join(code);
     socket.emit('roomJoined', {
       code,
       players: room.players,
-      score: room.score,
-      seed: room.seed
+      seed: room.seed,
+      destroyed: room.destroyed
     });
     socket.to(code).emit('playerJoined', { id: socket.id, player: room.players[socket.id] });
-    console.log('Вошёл в', code);
   });
 
-  socket.on('move', ({ code, x, z, rotY, kind }) => {
+  socket.on('move', ({ code, x, z, rotY }) => {
     const room = rooms[code];
     if (!room || !room.players[socket.id]) return;
-    const p = room.players[socket.id];
-    p.x = x; p.z = z; p.rotY = rotY; p.kind = kind;
-    socket.to(code).emit('playerMoved', { id: socket.id, x, z, rotY, kind });
+    room.players[socket.id].x = x;
+    room.players[socket.id].z = z;
+    room.players[socket.id].rotY = rotY;
+    socket.to(code).emit('playerMoved', { id: socket.id, x, z, rotY });
+  });
+
+  socket.on('throwBomb', ({ code, x, y, z, vx, vy, vz, size, kindIndex, t }) => {
+    const room = rooms[code];
+    if (!room) return;
+    socket.to(code).emit('bombThrown', { x, y, z, vx, vy, vz, size, kindIndex, t });
+  });
+
+  socket.on('bombExploded', ({ code, x, y, z, size, destroyedIndices }) => {
+    const room = rooms[code];
+    if (!room) return;
+    if (destroyedIndices) {
+      destroyedIndices.forEach(i => {
+        if (!room.destroyed.includes(i)) room.destroyed.push(i);
+      });
+    }
+    socket.to(code).emit('bombExploded', { x, y, z, size, destroyedIndices });
+  });
+
+  socket.on('policeCalled', ({ code, x, z }) => {
+    const room = rooms[code];
+    if (!room) return;
+    socket.to(code).emit('policeCalled', { x, z });
   });
 
   socket.on('targetDestroyed', ({ code, index }) => {
     const room = rooms[code];
     if (!room) return;
-    room.score += 1;
-    socket.to(code).emit('targetDestroyed', { index, score: room.score });
-    socket.emit('scoreUpdate', { score: room.score });
+    if (!room.destroyed.includes(index)) room.destroyed.push(index);
+    socket.to(code).emit('targetDestroyed', { index });
   });
 
   socket.on('disconnect', () => {
@@ -78,10 +94,7 @@ io.on('connection', (socket) => {
       if (room.players[socket.id]) {
         delete room.players[socket.id];
         io.to(code).emit('playerLeft', socket.id);
-        if (Object.keys(room.players).length === 0) {
-          delete rooms[code];
-          console.log('Комната удалена:', code);
-        }
+        if (Object.keys(room.players).length === 0) delete rooms[code];
       }
     }
   });
