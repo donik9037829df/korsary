@@ -587,7 +587,18 @@ msgT-=d;walkT+=d;
  for(const id in otherPlayers){const op=otherPlayers[id];const dx=op.targetX-op.g.position.x,dz=op.targetZ-op.g.position.z,dist=Math.hypot(dx,dz);if(dist>.01){op.g.position.x+=dx*.2;op.g.position.z+=dz*.2;op.walk+=dist*5;const ww=Math.sin(op.walk)*.5;op.legs[0].rotation.x=ww;op.legs[1].rotation.x=-ww;op.arms[0].rotation.x=-ww;op.arms[1].rotation.x=ww}else{op.legs[0].rotation.x=0;op.legs[1].rotation.x=0;op.arms[0].rotation.x=0;op.arms[1].rotation.x=0}op.g.rotation.y+=(op.targetRotY-op.g.rotation.y)*.2}
  ren.render(S,cam);requestAnimationFrame(loop);
 }
-cam.position.set(18,10,30);requestAnimationFrame(loop);
+cam.position.set(18,10,30);requestAnimationFrame(loop);// === КНОПКА ПОЛНОГО ЭКРАНА ===
+const fsBtn = document.createElement('button');
+fsBtn.textContent = '⛶';
+fsBtn.style.cssText = 'position:fixed;top:8px;right:8px;z-index:50;width:44px;height:44px;border-radius:10px;background:#27365ecc;color:#fff;font-size:20px;border:2px solid #fff;cursor:pointer';
+fsBtn.onclick = () => {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.();
+  } else {
+    document.exitFullscreen?.();
+  }
+};
+document.body.appendChild(fsBtn);
 </script>
 </body>
 </html>
